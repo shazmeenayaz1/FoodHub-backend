@@ -1,5 +1,9 @@
+
 node_modules/
 public/cache/
-.env.local
+.env
+.env.*
+!.env.example
 .DS_Store
 *.log
+
