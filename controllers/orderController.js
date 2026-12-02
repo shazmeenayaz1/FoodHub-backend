@@ -73,6 +73,9 @@ export const getMyOrders = async (req, res) => {
 
 export const getOrderById = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ success: false, message: 'Order not found' });
+    }
     const order = await Order.findOne({ _id: req.params.id, user: req.user._id });
     if (!order) {
       return res.status(404).json({ success: false, message: 'Order not found' });
@@ -85,6 +88,9 @@ export const getOrderById = async (req, res) => {
 
 export const updateOrderStatus = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ success: false, message: 'Order not found' });
+    }
     const { status } = req.body;
 
     if (!VALID_STATUSES.includes(status)) {

@@ -18,7 +18,7 @@ const getUploadedImageUrl = (req) => {
   return req.file.path || req.file.secure_url || req.file.url || '';
 };
 
-// POST /auth/register  (multipart with optional image)
+// POST /auth/register  (JSON or multipart with optional image)
 export const register = async (req, res) => {
   try {
     const { name, email, password, phone, role } = req.body;
@@ -27,30 +27,51 @@ export const register = async (req, res) => {
       return res.status(400).json({ success: false, message: 'All fields are required' });
     }
 
-    const existing = await User.findOne({ email: email.toLowerCase() });
-    if (existing) {
+    const normalizedEmail = String(email).trim().toLowerCase();
+    const existing = await User.findOne({ email: normalizedEmail });
+
+    if (existing && existing.verified) {
       return res.status(400).json({ success: false, message: 'Account already exists. Please login.' });
     }
 
     const hashed = await bcrypt.hash(password, 10);
     const code = generateCode();
+    const uploadedImage = getUploadedImageUrl(req);
 
-    const user = await User.create({
-      name,
-      email: email.toLowerCase(),
-      password: hashed,
-      phone: phone || '',
-      image: getUploadedImageUrl(req),
-      role: role === 'admin' ? 'admin' : 'user',
-      verified: false,
-      verificationCode: code,
-      verificationCodeExpires: Date.now() + 10 * 60 * 1000,
-    });
+    let user;
+    if (existing && !existing.verified) {
+      // Allow unverified accounts to re-register and receive a fresh verification code
+      existing.name = String(name).trim();
+      existing.password = hashed;
+      existing.phone = phone || existing.phone || '';
+      if (uploadedImage) existing.image = uploadedImage;
+      existing.verificationCode = code;
+      existing.verificationCodeExpires = Date.now() + 10 * 60 * 1000;
+      user = await existing.save();
+    } else {
+      user = await User.create({
+        name: String(name).trim(),
+        email: normalizedEmail,
+        password: hashed,
+        phone: phone || '',
+        image: uploadedImage,
+        role: role === 'admin' ? 'admin' : 'user',
+        verified: false,
+        verificationCode: code,
+        verificationCodeExpires: Date.now() + 10 * 60 * 1000,
+      });
+    }
 
     try {
       await sendVerificationEmail(user.email, code);
+      console.log(`Verification code email sent to: ${user.email}`);
     } catch (emailError) {
       console.error('Email send failed (register):', emailError.message);
+      return res.status(502).json({
+        success: false,
+        message: 'Account created, but verification email could not be sent. Please try Resend Code.',
+        data: user,
+      });
     }
 
     res.status(201).json({
@@ -71,10 +92,10 @@ export const verifyEmail = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Email and code are required' });
     }
 
-    const user = await User.findOne({ email: email.toLowerCase() });
+    const user = await User.findOne({ email: String(email).trim().toLowerCase() });
     if (!user) return res.status(404).json({ success: false, message: 'Account not found' });
     if (user.verified) return res.status(400).json({ success: false, message: 'Account already verified' });
-    if (user.verificationCode !== code) {
+    if (user.verificationCode !== String(code).trim()) {
       return res.status(400).json({ success: false, message: 'Invalid code. Please try again.' });
     }
     if (user.verificationCodeExpires && Date.now() > user.verificationCodeExpires) {
@@ -97,7 +118,10 @@ export const verifyEmail = async (req, res) => {
 export const resendVerification = async (req, res) => {
   try {
     const { email } = req.body;
-    const user = await User.findOne({ email: email.toLowerCase() });
+    if (!email) {
+      return res.status(400).json({ success: false, message: 'Email is required' });
+    }
+    const user = await User.findOne({ email: String(email).trim().toLowerCase() });
     if (!user) return res.status(404).json({ success: false, message: 'Account not found' });
     if (user.verified) return res.status(400).json({ success: false, message: 'Account already verified' });
 
@@ -110,6 +134,10 @@ export const resendVerification = async (req, res) => {
       await sendVerificationEmail(user.email, code);
     } catch (emailError) {
       console.error('Email send failed (resend):', emailError.message);
+      return res.status(502).json({
+        success: false,
+        message: 'Could not send verification email. Please try again.'
+      });
     }
     res.status(200).json({ success: true, message: 'New verification code sent to your email' });
   } catch (error) {
@@ -125,7 +153,7 @@ export const login = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Email and password are required' });
     }
 
-    const user = await User.findOne({ email: email.toLowerCase() });
+    const user = await User.findOne({ email: String(email).trim().toLowerCase() });
     if (!user) return res.status(400).json({ success: false, message: 'Invalid email or password' });
 
     const match = await bcrypt.compare(password, user.password);
@@ -148,7 +176,7 @@ export const forgotPassword = async (req, res) => {
     const { email } = req.body;
     if (!email) return res.status(400).json({ success: false, message: 'Email is required' });
 
-    const user = await User.findOne({ email: email.toLowerCase() });
+    const user = await User.findOne({ email: String(email).trim().toLowerCase() });
     if (!user) return res.status(404).json({ success: false, message: 'No account found with this email' });
 
     const code = generateCode();
@@ -160,6 +188,10 @@ export const forgotPassword = async (req, res) => {
       await sendResetCodeEmail(user.email, code);
     } catch (emailError) {
       console.error('Email send failed (forgot):', emailError.message);
+      return res.status(502).json({
+        success: false,
+        message: 'Could not send reset code email. Please try again.'
+      });
     }
     res.status(200).json({ success: true, message: 'Reset code sent to your email' });
   } catch (error) {
@@ -174,10 +206,13 @@ export const resetPassword = async (req, res) => {
     if (!email || !code || !newPassword) {
       return res.status(400).json({ success: false, message: 'Email, code and new password are required' });
     }
+    if (String(newPassword).length < 6) {
+      return res.status(400).json({ success: false, message: 'Password must be at least 6 characters' });
+    }
 
-    const user = await User.findOne({ email: email.toLowerCase() });
+    const user = await User.findOne({ email: String(email).trim().toLowerCase() });
     if (!user) return res.status(404).json({ success: false, message: 'Account not found' });
-    if (user.resetCode !== code) {
+    if (user.resetCode !== String(code).trim()) {
       return res.status(400).json({ success: false, message: 'Invalid code. Please try again.' });
     }
     if (user.resetCodeExpires && Date.now() > user.resetCodeExpires) {

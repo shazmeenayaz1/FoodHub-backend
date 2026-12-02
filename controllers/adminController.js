@@ -1,6 +1,9 @@
+import mongoose from 'mongoose';
 import Product from '../models/Product.js';
 import Order from '../models/Order.js';
 import User from '../models/User.js';
+
+const VALID_STATUSES = ['Placed', 'Preparing', 'Out for Delivery', 'Delivered', 'Cancelled'];
 
 export const getAdminStats = async (req, res) => {
   try {
@@ -8,26 +11,46 @@ export const getAdminStats = async (req, res) => {
     const totalOrders = await Order.countDocuments();
     const totalClients = await User.countDocuments();
 
-    // Calculate total revenue from all orders
+    // Calculate total revenue and per-product sales from all orders
     const orders = await Order.find().lean();
     const totalRevenue = orders.reduce((sum, o) => sum + (o.grandTotal || 0), 0);
+    const salesByProduct = new Map();
     const totalSalesQuantity = orders.reduce((sum, o) => {
-      return sum + (o.items ? o.items.reduce((iSum, item) => iSum + (item.quantity || 1), 0) : 0);
+      return (
+        sum +
+        (o.items
+          ? o.items.reduce((iSum, item) => {
+              const qty = item.quantity || 1;
+              if (item.productId) {
+                const pid = String(item.productId);
+                salesByProduct.set(pid, (salesByProduct.get(pid) || 0) + qty);
+              }
+              return iSum + qty;
+            }, 0)
+          : 0)
+      );
     }, 0);
 
     const averageSales = totalOrders > 0 ? Math.round(totalRevenue / totalOrders) : 0;
 
-    // Get top trending products
-    const products = await Product.find().limit(6).lean();
-    const trendingItems = products.map((p, idx) => ({
-      _id: p._id,
-      name: p.name,
-      brand: p.categoryName || 'FoodHub',
-      image: p.images && p.images.length > 0 ? p.images[0] : '',
-      sales: 100 + ((idx + 1) * 73) % 300,
-      growth: idx % 2 === 0 ? `+${(idx + 1) * 6}%` : `-${(idx + 1) * 3}%`,
-      isPositive: idx % 2 === 0,
-    }));
+    // Get top products sorted by real order sales, then stock/recency
+    const products = await Product.find().populate('category', 'name').lean();
+    const sortedProducts = [...products]
+      .sort((a, b) => (salesByProduct.get(String(b._id)) || 0) - (salesByProduct.get(String(a._id)) || 0))
+      .slice(0, 6);
+
+    const trendingItems = sortedProducts.map((p) => {
+      const realSales = salesByProduct.get(String(p._id)) || 0;
+      return {
+        _id: p._id,
+        name: p.name,
+        brand: p.category?.name || 'FoodHub',
+        image: p.images && p.images.length > 0 ? p.images[0] : '',
+        sales: realSales,
+        growth: realSales > 0 ? `${realSales} sold` : `Stock: ${p.stock ?? 0}`,
+        isPositive: realSales > 0 || (p.stock ?? 0) > 0,
+      };
+    });
 
     // Get recent orders list
     const recentOrders = await Order.find()
@@ -85,12 +108,12 @@ export const getAdminStats = async (req, res) => {
     res.status(200).json({
       success: true,
       data: {
-        totalProducts: totalProducts || 180,
-        totalOrders: totalOrders || 210,
-        totalClients: totalClients || 150,
-        totalRevenue: totalRevenue || 110000,
-        totalSales: totalSalesQuantity || 35000,
-        averageSales: averageSales || 2153,
+        totalProducts,
+        totalOrders,
+        totalClients,
+        totalRevenue,
+        totalSales: totalSalesQuantity,
+        averageSales,
         trendingItems,
         recentOrders,
         revenueChart,
@@ -116,7 +139,13 @@ export const getAdminOrders = async (req, res) => {
 
 export const updateOrderStatusAdmin = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ success: false, message: 'Order not found' });
+    }
     const { status } = req.body;
+    if (!VALID_STATUSES.includes(status)) {
+      return res.status(400).json({ success: false, message: 'Invalid status' });
+    }
     const order = await Order.findByIdAndUpdate(
       req.params.id,
       { status },

@@ -7,30 +7,42 @@ dns.setDefaultResultOrder('ipv4first');
 // Fail fast on queries when the DB is disconnected (instead of buffering/hanging)
 mongoose.set('bufferCommands', false);
 
+let retryTimer = null;
+let isConnecting = false;
+
 const connectDB = async () => {
+    if (mongoose.connection.readyState === 1) return true;
+    if (isConnecting) return false;
+
+    isConnecting = true;
     try {
-        if (process.env.DATABASE) {
-            await mongoose.connect(process.env.DATABASE, {
-                serverSelectionTimeoutMS: 10000,
-            });
-            console.log("database connected");
-        } else {
+        if (!process.env.DATABASE) {
             console.log("No database connection string provided");
-            process.exit(1);
+            return false;
         }
+
+        await mongoose.connect(process.env.DATABASE, {
+            serverSelectionTimeoutMS: 10000,
+        });
+        console.log("database connected");
+        return true;
     } catch (error) {
         console.error("Database connection failed:", error.message);
-        console.log("Retrying database connection in 3 seconds...");
-        // Retry forever so a transient failure at startup (or a dropped
-        // connection) never leaves the server running with a dead DB link.
-        setTimeout(connectDB, 3000);
+        return false;
+    } finally {
+        isConnecting = false;
     }
 };
 
 // Auto-reconnect if the connection drops while the server is running
 mongoose.connection.on('disconnected', () => {
-    console.error("MongoDB disconnected — reconnecting in 3 seconds...");
-    setTimeout(connectDB, 3000);
+    if (retryTimer) clearTimeout(retryTimer);
+    console.error("MongoDB disconnected — retrying in 3 seconds...");
+    retryTimer = setTimeout(() => {
+        if (mongoose.connection.readyState === 0 && !isConnecting) {
+            connectDB();
+        }
+    }, 3000);
 });
 
 export default connectDB;
