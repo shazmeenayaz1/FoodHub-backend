@@ -10,6 +10,7 @@ import authRoutes from './routes/authRoutes.js';
 import orderRoutes from './routes/orderRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
 import mediaRoutes from './routes/mediaRoutes.js';
+import chatRoutes from './routes/chatRoutes.js';
 import { getMaintenance } from './controllers/maintenanceController.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -52,6 +53,7 @@ app.use('/auth', authRoutes);
 app.use('/orders', orderRoutes);
 app.use('/admin', adminRoutes);
 app.use('/media', mediaRoutes);
+app.use('/chat', chatRoutes);
 app.get('/maintenance', getMaintenance);
 
 // 404 handler
