@@ -3,8 +3,7 @@ import dotenv from 'dotenv';
 import Category from './models/Category.js';
 import Product from './models/Product.js';
 import Banner from './models/Banner.js';
-import User from './models/User.js';
-import bcrypt from 'bcryptjs';
+import { provisionAdmin } from './config/admin.js';
 
 dotenv.config();
 
@@ -165,30 +164,8 @@ const seedDB = async () => {
 
     await Product.insertMany(productsToInsert);
 
-    // Seed Admin User
-    const adminEmail = 'shazmeenayaz1@gmail.com';
-    const adminPassword = 'shazmeen12';
-    const hashed = await bcrypt.hash(adminPassword, 10);
-
-    const adminUser = await User.findOne({ email: adminEmail });
-    if (!adminUser) {
-      console.log(`Seeding Admin User (${adminEmail})...`);
-      await User.create({
-        name: 'Shazmeen Ayaz',
-        email: adminEmail,
-        password: hashed,
-        role: 'admin',
-        verified: true,
-        phone: '+92 300 1234567',
-        image: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=500&auto=format&fit=crop&q=80',
-      });
-      console.log(`✅ Admin user created (${adminEmail} / ${adminPassword})`);
-    } else {
-      adminUser.password = hashed;
-      adminUser.role = 'admin';
-      adminUser.verified = true;
-      await adminUser.save();
-      console.log(`✅ Admin user updated (${adminEmail} / ${adminPassword})`);
+    if (process.env.ADMIN_PASSWORD) {
+      await provisionAdmin(process.env.ADMIN_PASSWORD);
     }
 
     console.log(`✅ Done! ${bannersData.length} banners + ${insertedCategories.length} categories + ${productsToInsert.length} products seeded.`);

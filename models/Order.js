@@ -18,14 +18,21 @@ const orderSchema = new mongoose.Schema(
     discount: { type: Number, default: 0 },
     grandTotal: { type: Number, required: true },
     payment: { type: String, default: 'Cash on Delivery' },
+    inventoryTracked: { type: Boolean, default: false },
     shipping: {
       name: { type: String, default: '' },
       street: { type: String, default: '' },
+      area: { type: String, default: '' },
+      society: { type: String, default: '' },
       phone: { type: String, default: '' },
       city: { type: String, default: '' },
       state: { type: String, default: '' },
       zipCode: { type: String, default: '' },
       country: { type: String, default: '' },
+      location: new mongoose.Schema({
+        latitude: { type: Number, required: true, min: -90, max: 90 },
+        longitude: { type: Number, required: true, min: -180, max: 180 },
+      }, { _id: false }),
     },
     status: {
       type: String,

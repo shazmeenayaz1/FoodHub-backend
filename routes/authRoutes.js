@@ -6,6 +6,8 @@ import {
   verifyEmail,
   resendVerification,
   login,
+  requestLoginCode,
+  verifyLoginCode,
   forgotPassword,
   resetPassword,
   updateProfile,
@@ -17,6 +19,8 @@ router.post('/register', upload.single('image'), register);
 router.post('/verify', verifyEmail);
 router.post('/resend-verify', resendVerification);
 router.post('/login', login);
+router.post('/login-code', requestLoginCode);
+router.post('/verify-login', verifyLoginCode);
 router.post('/forgot', forgotPassword);
 router.post('/reset', resetPassword);
 router.post('/update', protect, upload.single('image'), updateProfile);

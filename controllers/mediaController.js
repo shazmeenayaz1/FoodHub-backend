@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import fsp from 'fs/promises';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import Banner from '../models/Banner.js';
@@ -10,7 +11,9 @@ import Product from '../models/Product.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const CACHE_DIR = path.join(__dirname, '..', 'public', 'cache');
+const CACHE_DIR = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'foodhub-cache')
+  : path.join(__dirname, '..', 'public', 'cache');
 const ALLOWED_HOSTS = new Set(['images.unsplash.com', 'res.cloudinary.com']);
 const ALLOWED_WIDTHS = [200, 400, 720];
 

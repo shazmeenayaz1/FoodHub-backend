@@ -1,6 +1,13 @@
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 
+export const requireAdmin = (req, res, next) => {
+  if (req.user?.role !== 'admin') {
+    return res.status(403).json({ success: false, message: 'Admin access is required.' });
+  }
+  next();
+};
+
 export const protect = async (req, res, next) => {
   try {
     const header = req.headers.authorization || '';

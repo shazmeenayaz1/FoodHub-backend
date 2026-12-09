@@ -1,10 +1,93 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import { createHmac, randomBytes, randomInt } from 'node:crypto';
 import User from '../models/User.js';
 import { sendVerificationEmail, sendResetCodeEmail } from '../config/email.js';
+import { adminEmail } from '../config/admin.js';
 
 const generateCode = () =>
-  Math.floor(100000 + Math.random() * 900000).toString();
+  randomInt(100000, 1000000).toString();
+
+const loginCodeLifetime = 10 * 60 * 1000;
+const hashLoginCode = (email, code) =>
+  createHmac('sha256', process.env.JWT_KEY).update(`login:${email}:${code}`).digest('hex');
+
+export const requestLoginCode = async (req, res) => {
+  try {
+    const email = String(req.body.email ?? '').trim().toLowerCase();
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ success: false, message: 'Enter a valid email address.' });
+    }
+    if (email === adminEmail || await User.exists({ email, role: 'admin' })) {
+      return res.status(400).json({ success: false, message: 'Use admin password login for this email.' });
+    }
+
+    const now = Date.now();
+    const code = generateCode();
+    const loginCodeHash = hashLoginCode(email, code);
+    try {
+      await User.findOneAndUpdate(
+        { email, role: 'user', loginCodeExpires: { $not: { $gt: new Date(now + loginCodeLifetime - 60_000) } } },
+        {
+          $set: { loginCodeHash, loginCodeExpires: new Date(now + loginCodeLifetime), loginCodeAttempts: 5 },
+          $setOnInsert: { name: email.split('@')[0], password: randomBytes(32).toString('hex') },
+        },
+        { upsert: true },
+      );
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+      return res.status(429).json({ success: false, message: 'Please wait one minute before requesting another code.' });
+    }
+
+    try {
+      await sendVerificationEmail(email, code, { login: true });
+    } catch (error) {
+      console.error('Login code delivery failed:', error.message);
+      await User.updateOne({ email, loginCodeHash }, { $unset: { loginCodeHash: 1, loginCodeExpires: 1, loginCodeAttempts: 1 } });
+      return res.status(502).json({ success: false, message: 'Could not send your login code. Please try again.' });
+    }
+    return res.json({ success: true, message: 'Login code sent to your email.' });
+  } catch (error) {
+    console.error('Login code request failed:', error.message);
+    return res.status(500).json({ success: false, message: 'Could not request a login code.' });
+  }
+};
+
+export const verifyLoginCode = async (req, res) => {
+  try {
+    const email = String(req.body.email ?? '').trim().toLowerCase();
+    const code = String(req.body.code ?? '').trim();
+    if (!email || email === adminEmail || !/^\d{6}$/.test(code)) {
+      return res.status(400).json({ success: false, message: 'Enter your email and six-digit login code.' });
+    }
+    const loginCodeHash = hashLoginCode(email, code);
+    const activeCode = {
+      email,
+      role: 'user',
+      loginCodeExpires: { $gt: new Date() },
+      loginCodeAttempts: { $gt: 0 },
+    };
+    const user = await User.findOneAndUpdate(
+      { ...activeCode, loginCodeHash },
+      [
+        { $set: {
+          password: { $cond: ['$verified', '$password', randomBytes(32).toString('hex')] },
+          verified: true,
+        } },
+        { $unset: ['loginCodeHash', 'loginCodeAttempts', 'verificationCode', 'verificationCodeExpires'] },
+      ],
+      { new: true },
+    );
+    if (!user) {
+      await User.updateOne({ ...activeCode, loginCodeHash: { $ne: loginCodeHash } }, { $inc: { loginCodeAttempts: -1 } });
+      return res.status(400).json({ success: false, message: 'Invalid or expired login code. Request a new code if needed.' });
+    }
+    return res.json({ success: true, token: generateToken(user), data: user });
+  } catch (error) {
+    console.error('Login code verification failed:', error.message);
+    return res.status(500).json({ success: false, message: 'Could not verify your login code.' });
+  }
+};
 
 const generateToken = (user) =>
   jwt.sign({ id: user._id }, process.env.JWT_KEY, {
@@ -21,7 +104,7 @@ const getUploadedImageUrl = (req) => {
 // POST /auth/register  (JSON or multipart with optional image)
 export const register = async (req, res) => {
   try {
-    const { name, email, password, phone, role } = req.body;
+    const { name, email, password, phone } = req.body;
 
     if (!name || !email || !password) {
       return res.status(400).json({ success: false, message: 'All fields are required' });
@@ -29,6 +112,9 @@ export const register = async (req, res) => {
 
     const normalizedEmail = String(email).trim().toLowerCase();
     const existing = await User.findOne({ email: normalizedEmail });
+    if (normalizedEmail === adminEmail || existing?.role === 'admin') {
+      return res.status(400).json({ success: false, message: 'Use admin password login for this email.' });
+    }
 
     if (existing && existing.verified) {
       return res.status(400).json({ success: false, message: 'Account already exists. Please login.' });
@@ -41,13 +127,19 @@ export const register = async (req, res) => {
     let user;
     if (existing && !existing.verified) {
       // Allow unverified accounts to re-register and receive a fresh verification code
-      existing.name = String(name).trim();
-      existing.password = hashed;
-      existing.phone = phone || existing.phone || '';
-      if (uploadedImage) existing.image = uploadedImage;
-      existing.verificationCode = code;
-      existing.verificationCodeExpires = Date.now() + 10 * 60 * 1000;
-      user = await existing.save();
+      user = await User.findOneAndUpdate(
+        { _id: existing._id, verified: false, role: 'user' },
+        {
+          name: String(name).trim(),
+          password: hashed,
+          phone: phone || existing.phone || '',
+          ...(uploadedImage ? { image: uploadedImage } : {}),
+          verificationCode: code,
+          verificationCodeExpires: Date.now() + 10 * 60 * 1000,
+        },
+        { new: true },
+      );
+      if (!user) return res.status(400).json({ success: false, message: 'Account already exists. Please login.' });
     } else {
       user = await User.create({
         name: String(name).trim(),
@@ -55,7 +147,7 @@ export const register = async (req, res) => {
         password: hashed,
         phone: phone || '',
         image: uploadedImage,
-        role: role === 'admin' ? 'admin' : 'user',
+        role: 'user',
         verified: false,
         verificationCode: code,
         verificationCodeExpires: Date.now() + 10 * 60 * 1000,

@@ -27,7 +27,8 @@ export const getProductById = async (req, res) => {
 
 export const createProduct = async (req, res) => {
     try {
-        const productData = { ...req.body };
+        const { name, description, category, price, stock, images } = req.body;
+        const productData = { name, description, category, price, stock, images };
 
         if (productData.price !== undefined) productData.price = Number(productData.price);
         if (productData.stock !== undefined) productData.stock = Number(productData.stock);
@@ -50,7 +51,8 @@ export const updateProduct = async (req, res) => {
         if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
             return res.status(404).json({ success: false, message: 'Product not found' });
         }
-        const updates = { ...req.body };
+        const { name, description, category, price, stock, images, expectedStock } = req.body;
+        const updates = { name, description, category, price, stock, images };
 
         if (updates.price !== undefined) updates.price = Number(updates.price);
         if (updates.stock !== undefined) updates.stock = Number(updates.stock);
@@ -60,16 +62,42 @@ export const updateProduct = async (req, res) => {
             updates.images = req.files.map(getFileUrl).filter(Boolean);
         }
 
-        const product = await Product.findByIdAndUpdate(
-            req.params.id,
+        const filter = { _id: req.params.id };
+        if (stock !== undefined && expectedStock !== undefined) filter.stock = Number(expectedStock);
+        const product = await Product.findOneAndUpdate(
+            filter,
             updates,
             { new: true, runValidators: true }
         ).populate('category', 'name');
 
-        if (!product) return res.status(404).json({ success: false, message: 'Product not found' });
+        if (!product) {
+            if (filter.stock !== undefined && await Product.exists({ _id: req.params.id })) {
+                return res.status(409).json({ success: false, message: 'Stock changed while editing. Reopen the product to use the latest quantity.' });
+            }
+            return res.status(404).json({ success: false, message: 'Product not found' });
+        }
         res.status(200).json({ success: true, data: product });
     } catch (error) {
         res.status(400).json({ success: false, message: error.message });
+    }
+};
+
+export const updateDiscount = async (req, res) => {
+    try {
+        const { scope, productIds, percent } = req.body;
+        if (!Number.isInteger(percent) || percent < 0 || percent > 100) {
+            return res.status(400).json({ success: false, message: 'Enter a whole percentage from 0 to 100.' });
+        }
+        if (scope !== 'all' && (scope !== 'selected' || !Array.isArray(productIds)
+            || productIds.length === 0 || productIds.some((id) => !mongoose.isObjectIdOrHexString(id)))) {
+            return res.status(400).json({ success: false, message: 'Choose all products or select products.' });
+        }
+        const filter = scope === 'all' ? {} : { _id: { $in: productIds } };
+        const result = await Product.updateMany(filter, { $set: { discountPercent: percent } });
+        return res.json({ success: true, data: { matched: result.matchedCount } });
+    } catch (error) {
+        console.error('Discount update failed:', error.message);
+        return res.status(500).json({ success: false, message: 'Could not update product discounts.' });
     }
 };
 

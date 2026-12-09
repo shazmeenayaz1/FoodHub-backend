@@ -1,5 +1,7 @@
 import express from 'express';
-import { protect } from '../middlewares/authMiddleware.js';
+import { protect, requireAdmin } from '../middlewares/authMiddleware.js';
+import { updateMaintenance } from '../controllers/maintenanceController.js';
+import { updateDiscount } from '../controllers/productController.js';
 import {
   getAdminStats,
   getAdminOrders,
@@ -8,9 +10,11 @@ import {
 
 const router = express.Router();
 
-// Enable protect middleware if logged in user is checked
+router.use(protect, requireAdmin);
+router.patch('/discounts', updateDiscount);
 router.get('/stats', getAdminStats);
 router.get('/orders', getAdminOrders);
 router.patch('/orders/:id/status', updateOrderStatusAdmin);
+router.patch('/maintenance', updateMaintenance);
 
 export default router;

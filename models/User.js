@@ -17,6 +17,9 @@ const userSchema = new mongoose.Schema(
     role: { type: String, enum: ['user', 'admin'], default: 'user' },
     verificationCode: { type: String, default: null },
     verificationCodeExpires: { type: Date, default: null },
+    loginCodeHash: String,
+    loginCodeExpires: Date,
+    loginCodeAttempts: Number,
     resetCode: { type: String, default: null },
     resetCodeExpires: { type: Date, default: null },
   },
@@ -30,6 +33,9 @@ userSchema.set('toJSON', {
     delete ret.__v;
     delete ret.verificationCode;
     delete ret.verificationCodeExpires;
+    delete ret.loginCodeHash;
+    delete ret.loginCodeExpires;
+    delete ret.loginCodeAttempts;
     delete ret.resetCode;
     delete ret.resetCodeExpires;
     return ret;

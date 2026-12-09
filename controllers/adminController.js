@@ -1,7 +1,9 @@
 import mongoose from 'mongoose';
+import { adjustOrderInventory } from '../config/orderInventory.js';
 import Product from '../models/Product.js';
 import Order from '../models/Order.js';
 import User from '../models/User.js';
+import { sendOrderStatusEmail } from '../config/email.js';
 
 const VALID_STATUSES = ['Placed', 'Preparing', 'Out for Delivery', 'Delivered', 'Cancelled'];
 
@@ -146,16 +148,42 @@ export const updateOrderStatusAdmin = async (req, res) => {
     if (!VALID_STATUSES.includes(status)) {
       return res.status(400).json({ success: false, message: 'Invalid status' });
     }
-    const order = await Order.findByIdAndUpdate(
-      req.params.id,
-      { status },
-      { new: true }
-    );
-    if (!order) {
-      return res.status(404).json({ success: false, message: 'Order not found' });
+    const { order, changed } = await mongoose.connection.transaction(async (session) => {
+      const order = await Order.findById(req.params.id).session(session);
+      if (!order || order.status === status) return { order, changed: false };
+
+      const wasCancelled = order.status === 'Cancelled';
+      const isCancelled = status === 'Cancelled';
+      if (order.inventoryTracked && wasCancelled !== isCancelled) {
+        const quantities = new Map();
+        for (const { productId, quantity } of order.items) {
+          if (productId) {
+            const id = String(productId);
+            quantities.set(id, (quantities.get(id) ?? 0) + quantity);
+          }
+        }
+        await adjustOrderInventory(quantities, wasCancelled, session);
+      }
+      order.status = status;
+      await order.save({ session });
+      return { order, changed: true };
+    });
+    if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
+    if (!changed) {
+      return res.json({ success: true, message: 'Status is already up to date', data: order });
     }
-    res.status(200).json({ success: true, message: 'Status updated', data: order });
+    let emailSent = false;
+    try {
+      const customer = await User.findById(order.user).select('email').lean();
+      if (customer?.email) {
+        await sendOrderStatusEmail(customer.email, order.orderId, status);
+        emailSent = true;
+      }
+    } catch (error) {
+      console.error('Order status email failed:', error.message);
+    }
+    res.json({ success: true, message: 'Status updated', data: { ...order.toObject(), emailSent } });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 };

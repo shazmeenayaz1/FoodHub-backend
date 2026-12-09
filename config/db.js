@@ -8,41 +8,47 @@ dns.setDefaultResultOrder('ipv4first');
 mongoose.set('bufferCommands', false);
 
 let retryTimer = null;
-let isConnecting = false;
+let connectPromise = null;
 
 const connectDB = async () => {
     if (mongoose.connection.readyState === 1) return true;
-    if (isConnecting) return false;
+    if (connectPromise) return connectPromise;
 
-    isConnecting = true;
-    try {
-        if (!process.env.DATABASE) {
-            console.log("No database connection string provided");
+    connectPromise = (async () => {
+        try {
+            if (!process.env.DATABASE) {
+                console.log("No database connection string provided");
+                return false;
+            }
+
+            await mongoose.connect(process.env.DATABASE, {
+                serverSelectionTimeoutMS: 10000,
+                maxPoolSize: 10,
+            });
+            console.log("database connected");
+            return true;
+        } catch (error) {
+            console.error("Database connection failed:", error.message);
             return false;
+        } finally {
+            connectPromise = null;
         }
+    })();
 
-        await mongoose.connect(process.env.DATABASE, {
-            serverSelectionTimeoutMS: 10000,
-        });
-        console.log("database connected");
-        return true;
-    } catch (error) {
-        console.error("Database connection failed:", error.message);
-        return false;
-    } finally {
-        isConnecting = false;
-    }
+    return connectPromise;
 };
 
-// Auto-reconnect if the connection drops while the server is running
-mongoose.connection.on('disconnected', () => {
-    if (retryTimer) clearTimeout(retryTimer);
-    console.error("MongoDB disconnected — retrying in 3 seconds...");
-    retryTimer = setTimeout(() => {
-        if (mongoose.connection.readyState === 0 && !isConnecting) {
-            connectDB();
-        }
-    }, 3000);
-});
+// Auto-reconnect if the connection drops while a persistent server is running
+if (!process.env.VERCEL) {
+    mongoose.connection.on('disconnected', () => {
+        if (retryTimer) clearTimeout(retryTimer);
+        console.error("MongoDB disconnected — retrying in 3 seconds...");
+        retryTimer = setTimeout(() => {
+            if (mongoose.connection.readyState === 0 && !connectPromise) {
+                connectDB();
+            }
+        }, 3000);
+    });
+}
 
 export default connectDB;
